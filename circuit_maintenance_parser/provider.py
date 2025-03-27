@@ -20,6 +20,7 @@ from circuit_maintenance_parser.parsers.att import HtmlParserATT1, XlsxParserATT
 from circuit_maintenance_parser.parsers.aws import HtmlParserAWS1, SubjectParserAWS1, TextParserAWS1
 from circuit_maintenance_parser.parsers.bso import HtmlParserBSO1
 from circuit_maintenance_parser.parsers.cirion import HtmlParserCirion1
+from circuit_maintenance_parser.parsers.dtag import HtmlParserDTAG
 from circuit_maintenance_parser.parsers.cogent import HtmlParserCogent1, SubjectParserCogent1, TextParserCogent1
 from circuit_maintenance_parser.parsers.colt import CsvParserColt1, SubjectParserColt1, SubjectParserColt2
 from circuit_maintenance_parser.parsers.comcast import HtmlParserComcast1
@@ -586,6 +587,16 @@ class Tata(GenericProvider):
         ]
     )
     _default_organizer = PrivateAttr("planned.activity@tatacommunications.com")
+
+
+class DTAG(GenericProvider):
+    """DTAG provider custom class."""
+
+    _processors: List[GenericProcessor] = PrivateAttr(
+        [
+            CombinedProcessor(data_parsers=[HtmlParserDTAG, ICal]),
+        ]
+    )
 
 
 class Telia(Arelion):
