@@ -3,12 +3,14 @@
 import logging
 import re
 from copy import deepcopy
+from datetime import datetime
 from typing import Dict
 
 import bs4  # type: ignore
 from bs4.element import ResultSet  # type: ignore
 from dateutil import parser
 
+from circuit_maintenance_parser.errors import ParserError
 from circuit_maintenance_parser.parser import CircuitImpact, EmailSubjectParser, Html, Impact, Status
 
 # pylint: disable=too-many-nested-blocks,no-member, too-many-branches
@@ -162,3 +164,137 @@ class HtmlParserZayo1(Html):
 
         if circuits:
             data["circuits"] = circuits
+
+
+# Zayo change-request notifications (CHG/CTASK numbers), seen since late 2026:
+#   SCHEDULED CHANGE - CHG0035835, 01/12/2027 05:00:00 GMT - 01/12/2027 10:00:00 GMT
+#   STARTED - CTASK0010449 for CHG0032235, 12/10/2026 05:00:00 UTC - 12/10/2026 12:00:00 UTC
+_CHG_SUBJECT = re.compile(
+    r"(?P<kind>[A-Z][A-Z ]*?)\s*[-\u2013]\s*(?:CTASK\d+\s+for\s+)?(?P<maintenance_id>CHG\d+),\s*"
+    r"(?P<start>\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2})\s*(?:GMT|UTC)\s*[-\u2013]\s*"
+    r"(?P<end>\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2})\s*(?:GMT|UTC)"
+)
+_CHG_STATUS = {
+    "SCHEDULED CHANGE": Status.CONFIRMED,
+    "RESCHEDULED": Status.RE_SCHEDULED,
+    "STARTED": Status.IN_PROCESS,
+    "CANCELLED": Status.CANCELLED,
+    "CANCELED": Status.CANCELLED,
+    "COMPLETED": Status.COMPLETED,
+}
+
+
+class SubjectParserZayo2(EmailSubjectParser):
+    """Parser for the subject of Zayo change-request notifications.
+
+    Subject: {KIND} - [CTASK... for ]CHG..., MM/DD/YYYY HH:MM:SS GMT - MM/DD/YYYY HH:MM:SS GMT
+
+    The maintenance ID is always the change (CHG), also for per-task (CTASK) notifications, so all
+    notifications of one change refer to the same maintenance. The window is the one of the subject
+    (the task's window for CTASK notifications).
+    """
+
+    def parse_subject(self, subject):
+        """Parse subject of email message."""
+        match = _CHG_SUBJECT.search(subject)
+        if not match:
+            raise ParserError(f"Not a Zayo change notification subject: {subject!r}")
+        kind = match.group("kind").strip().upper()
+        if kind not in _CHG_STATUS:
+            raise ParserError(f"Unknown Zayo change notification type {kind!r}: {subject!r}")
+        return [
+            {
+                "maintenance_id": match.group("maintenance_id"),
+                "status": _CHG_STATUS[kind],
+                "start": self.dt2ts(datetime.strptime(match.group("start"), "%m/%d/%Y %H:%M:%S")),
+                "end": self.dt2ts(datetime.strptime(match.group("end"), "%m/%d/%Y %H:%M:%S")),
+            }
+        ]
+
+
+class HtmlParserZayo2(Html):
+    """Parser for the HTML of Zayo change-request notifications.
+
+    Circuits come from the table with the headers "Circuit Identifier" and "Expected Impact".
+    Cancellations have no such table and return no circuits (allowed for CANCELLED).
+    """
+
+    def parse_html(self, soup):
+        """Execute parsing."""
+        # Only change-request notifications; anything else (e.g. the TTN format) is left to
+        # HtmlParserZayo1, so this parser must not return partial data for it.
+        if "Change Request CHG" not in soup.get_text(" "):
+            return [{}]
+        data = {
+            "account": self._label_value(soup, "Customer:") or "UNKNOWN",
+            "circuits": self._circuits(soup),
+        }
+        summary = self._label_value(soup, "Reason for Maintenance:")
+        if summary:
+            data["summary"] = summary
+        return [data]
+
+    @staticmethod
+    def _label_value(soup, label):
+        """Return the text after a bold label up to the next bold label.
+
+        Args:
+            soup: The parsed HTML.
+            label (str): Label text, e.g. "Customer:".
+
+        Returns:
+            str: The value, or an empty string if the label is missing.
+        """
+        for tag in soup.find_all(["strong", "b"]):
+            if tag.get_text(" ", strip=True) != label:
+                continue
+            parts = []
+            for sibling in tag.next_siblings:
+                if isinstance(sibling, bs4.element.Tag) and sibling.name in ("strong", "b"):
+                    break
+                parts.append(sibling.get_text(" ") if isinstance(sibling, bs4.element.Tag) else str(sibling))
+            return " ".join(" ".join(parts).split())
+        return ""
+
+    @staticmethod
+    def _circuits(soup):
+        """Return the circuits of the "Circuit Identifier" table.
+
+        Args:
+            soup: The parsed HTML.
+
+        Returns:
+            list: CircuitImpact objects.
+        """
+        circuits = []
+        for table in soup.find_all("table"):
+            rows = table.find_all("tr", recursive=False) or table.find_all("tr")
+            if not rows:
+                continue
+            headers = [th.get_text(" ", strip=True) for th in rows[0].find_all("th")]
+            if headers[:2] != ["Circuit Identifier", "Expected Impact"]:
+                continue
+            for row in rows[1:]:
+                cells = [td.get_text(" ", strip=True) for td in row.find_all("td")]
+                if len(cells) >= 2 and cells[0]:
+                    circuits.append(CircuitImpact(circuit_id=cells[0], impact=_chg_impact(cells[1])))
+        return circuits
+
+
+def _chg_impact(text):
+    """Map Zayo's "Expected Impact" text to an Impact.
+
+    Args:
+        text (str): E.g. "No Impact Expected", "Hard Down".
+
+    Returns:
+        Impact: The impact; OUTAGE if the text is not known.
+    """
+    lowered = text.lower()
+    if "no impact" in lowered:
+        return Impact.NO_IMPACT
+    if "redundan" in lowered:
+        return Impact.REDUCED_REDUNDANCY
+    if "switch" in lowered or "hit" in lowered or "degrad" in lowered:
+        return Impact.DEGRADED
+    return Impact.OUTAGE

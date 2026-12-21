@@ -55,7 +55,7 @@ from circuit_maintenance_parser.parsers.turkcell import HtmlParserTurkcell1
 from circuit_maintenance_parser.parsers.verizon import HtmlParserVerizon1
 from circuit_maintenance_parser.parsers.vodafone import HtmlParserVodafone1, SubjectParserVodafone1
 from circuit_maintenance_parser.parsers.windstream import HtmlParserWindstream1
-from circuit_maintenance_parser.parsers.zayo import HtmlParserZayo1, SubjectParserZayo1
+from circuit_maintenance_parser.parsers.zayo import HtmlParserZayo1, HtmlParserZayo2, SubjectParserZayo1, SubjectParserZayo2
 from circuit_maintenance_parser.processor import CombinedProcessor, GenericProcessor, SimpleProcessor
 from circuit_maintenance_parser.utils import rgetattr
 
@@ -695,14 +695,16 @@ class KPN(GenericProvider):
 class Zayo(GenericProvider):
     """Zayo provider custom class."""
 
+    # "Change Request CHG": change-request notifications; cancellations have no "Maintenance Ticket #".
     _include_filter = {
-        "text/html": ["Maintenance Ticket #"],
-        "html": ["Maintenance Ticket #"],
+        "text/html": ["Maintenance Ticket #", "Change Request CHG"],
+        "html": ["Maintenance Ticket #", "Change Request CHG"],
     }
 
     _processors: List[GenericProcessor] = PrivateAttr(
         [
             CombinedProcessor(data_parsers=[EmailDateParser, SubjectParserZayo1, HtmlParserZayo1]),
+            CombinedProcessor(data_parsers=[EmailDateParser, SubjectParserZayo2, HtmlParserZayo2]),
         ]
     )
     _default_organizer = PrivateAttr("mr@zayo.com")
